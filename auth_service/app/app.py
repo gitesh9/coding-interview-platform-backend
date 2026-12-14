@@ -3,9 +3,9 @@ from .db.session import Base, engine
 from .db.schema import User
 from .db.db_requests import get_db
 from sqlalchemy.orm import Session
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from .auth_utils import create_access_token, verify_password, hash_password
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Literal, Optional
 
 app = FastAPI()
 
@@ -32,10 +32,10 @@ class LoginRequest(BaseModel):
 
 
 class RegisterRequest(BaseModel):
-    name: str
-    email: str
-    password: str
-    role: str
+    name: str = Field(min_length=1, max_length=100)
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=8, max_length=72)
+    role: Literal["candidate", "interviewer"]
 
 
 def _build_auth_response(user: User) -> Dict[str, Any]:

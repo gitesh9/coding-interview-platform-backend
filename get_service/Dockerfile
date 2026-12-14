@@ -13,6 +13,4 @@ COPY . .
 
 EXPOSE 8002
 
-RUN pip install grpcio grpcio-tools
-
 CMD ["uvicorn", "app.app:app", "--host", "0.0.0.0", "--port", "8002"]

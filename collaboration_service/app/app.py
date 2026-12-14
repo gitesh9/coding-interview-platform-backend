@@ -3,15 +3,16 @@ import os
 import uuid
 from typing import Dict, Set, Tuple
 
-from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 import redis.asyncio as redis
+
+from .access import can_access
 
 app = FastAPI()
 
-REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379")
+REDIS_URL = os.getenv("REDIS_URL") or "redis://redis:6379"
 CHANNEL_PREFIX = "collab:session:"
-SESSION_KEY_PREFIX = "collab:exists:"
+MAX_MESSAGE_CHARS = 60_000
 
 # Per-process map: session_id -> set of (sender_id, websocket) tuples.
 # sender_id is a UUID generated per WebSocket connection so the fanout
@@ -34,20 +35,12 @@ async def shutdown():
         await _redis_client.aclose()
 
 
-@app.post("/create_session")
-async def create_session(request: Request):
-    session_id = str(uuid.uuid4())
-    r = await get_redis()
-    # Mark session as existing for 24h (TTL refreshes on connect implicitly via channel use)
-    await r.set(f"{SESSION_KEY_PREFIX}{session_id}", "1", ex=86400)
-    return JSONResponse(
-        content={"status": "successful", "sessionId": session_id},
-        status_code=200,
-    )
-
-
 @app.websocket("/ws/{session_id}")
-async def websocket_endpoint(websocket: WebSocket, session_id: str):
+async def websocket_endpoint(websocket: WebSocket, session_id: str, token: str = ""):
+    if not await can_access(session_id, token):
+        await websocket.close(code=1008)
+        return
+
     await websocket.accept()
     sender_id = str(uuid.uuid4())
     entry: Tuple[str, WebSocket] = (sender_id, websocket)
@@ -86,6 +79,8 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
     try:
         while True:
             data = await websocket.receive_text()
+            if len(data) > MAX_MESSAGE_CHARS:
+                continue
             # Prefix with sender_id so the fanout listener can suppress echo.
             await r.publish(channel, f"{sender_id}|{data}")
     except WebSocketDisconnect:

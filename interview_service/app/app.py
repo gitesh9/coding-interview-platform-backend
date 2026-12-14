@@ -4,12 +4,12 @@ from datetime import datetime
 from typing import List, Optional
 
 from fastapi import FastAPI, HTTPException, Depends
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from .db.session import Base, engine, SessionLocal
 from .db.models import InterviewSession, SessionStatus, User, Problem
-from .auth import get_current_user_id
+from .auth import get_current_user, get_current_user_id
 
 app = FastAPI()
 
@@ -29,8 +29,8 @@ def get_db():
 # ─── Request / response schemas ──────────────────────────────────────────────
 
 class CreateSessionRequest(BaseModel):
-    problemIds: List[int]
-    timeLimit: int = 45
+    problemIds: List[int] = Field(min_length=1, max_length=10)
+    timeLimit: int = Field(default=45, ge=5, le=240)
 
 
 class JoinSessionRequest(BaseModel):
@@ -46,7 +46,7 @@ class InterviewSessionResponse(BaseModel):
     problemTitles: Optional[List[str]] = None
     timeLimit: int
     status: str
-    joinCode: str
+    joinCode: Optional[str] = None
     createdAt: datetime
     scheduledAt: Optional[datetime] = None
 
@@ -90,9 +90,12 @@ def list_sessions(
 @app.post("/sessions")
 def create_session(
     data: CreateSessionRequest,
-    user_id: str = Depends(get_current_user_id),
+    user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if user.get("role") != "interviewer":
+        raise HTTPException(status_code=403, detail="Only interviewers can create sessions")
+    user_id = user["sub"]
     join_code = secrets.token_urlsafe(6).upper()[:8]
 
     # Resolve problem titles from IDs
@@ -121,23 +124,32 @@ def create_session(
 @app.get("/sessions/{session_id}")
 def get_session(
     session_id: str,
+    user_id: str = Depends(get_current_user_id),
     db: Session = Depends(get_db),
 ):
     session = db.query(InterviewSession).filter(InterviewSession.id == session_id).first()
-    if not session:
+    # Same answer for "missing" and "not yours", so ids cannot be probed.
+    if not session or user_id not in (session.interviewer_id, session.candidate_id):
         raise HTTPException(status_code=404, detail="Session not found")
-    return _to_response(session)
+    response = _to_response(session)
+    if user_id != session.interviewer_id:
+        response["joinCode"] = None
+    return response
 
 
 @app.post("/sessions/join")
 def join_session(
     data: JoinSessionRequest,
-    user_id: str = Depends(get_current_user_id),
+    user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if user.get("role") != "candidate":
+        raise HTTPException(status_code=403, detail="Only candidates can join a session")
+    user_id = user["sub"]
     session = (
         db.query(InterviewSession)
-        .filter(InterviewSession.join_code == data.joinCode)
+        .filter(InterviewSession.join_code == data.joinCode.strip().upper())
+        .with_for_update()
         .first()
     )
     if not session:

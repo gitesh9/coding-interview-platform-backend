@@ -1,27 +1,19 @@
+import os
+import threading
+
 from fastapi import FastAPI
+
+from .db.session import Base, engine
+from .grpc_server import serve
 from .routes import all_routes
-from .db.session import Base, engine, SessionLocal
-from .db.models.models import Problem
-from .routes.problem.similar_problems import vector_store
 
 app = FastAPI()
 for sub_routes in all_routes:
     for route in sub_routes:
         app.include_router(route)
-        
+
 Base.metadata.create_all(bind=engine)
 
-@app.on_event("startup") # type: ignore
-def startup_event():
-    db = SessionLocal()
-    problems = db.query(Problem).all()
-
-    for problem in problems:
-        text = f"{problem.title} {problem.description} Tags: {problem.tags or ''}"
-        vector_store.add(problem.id, text) # type: ignore
-    
-    vector_store.save()
-    print("Vector index initialized with problems.")
-import threading
-from .grpc_server import serve
-threading.Thread(target=serve, daemon=True).start()
+# Disabled on AWS Lambda, where code evaluation reads the database directly.
+if os.getenv("GRPC_ENABLED", "true").lower() == "true":
+    threading.Thread(target=serve, daemon=True).start()

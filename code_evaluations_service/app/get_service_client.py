@@ -8,10 +8,6 @@ from . import problem_pb2
 from . import problem_pb2_grpc
 
 
-def get_input_schema(problem_id: str) -> Dict[str, str]:
-    return {"": ""}
-
-
 class Problem(BaseModel):
     problem_id: str
     title: str
@@ -111,6 +107,10 @@ def _get_problem_from_db_fallback(problem_id: str, lang: str) -> Optional[Proble
 
 
 def get_problem(problem_id: str, lang: str) -> Union[Problem, problem_pb2.GetProblemResponse, None]:
+    # An empty GET_SERVICE_GRPC_HOST (AWS Lambda) reads the database directly.
+    if not GET_SERVICE_GRPC_HOST:
+        return _get_problem_from_db_fallback(problem_id, lang)
+
     channel = grpc.insecure_channel(GET_SERVICE_GRPC_HOST)
     stub = problem_pb2_grpc.ProblemServiceStub(channel)
     request = problem_pb2.GetProblemRequest(problem_id=str(problem_id), language=lang)

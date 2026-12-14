@@ -1,0 +1,19 @@
+# Everything the services import, plus the test tools.
+fastapi
+uvicorn
+sqlalchemy
+psycopg2-binary
+PyJWT
+httpx
+grpcio
+grpcio-tools
+pydantic>=2
+websockets
+redis
+passlib[bcrypt]==1.7.4
+bcrypt==4.0.1
+openai
+weaviate-client
+pytest
+fakeredis
+boto3

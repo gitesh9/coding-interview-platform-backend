@@ -9,11 +9,6 @@ class DifficultyEnum(enum.Enum):
     hard = "hard"
 
 
-class SubmissionState(enum.Enum):
-    successfull = "Accepted"
-    failed = "Wrong"
-
-
 class UserProblemStatusEnum(enum.Enum):
     solved = "solved"
     attempted = "attempted"

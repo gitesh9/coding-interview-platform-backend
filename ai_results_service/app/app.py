@@ -1,8 +1,9 @@
 import os
-from fastapi import FastAPI
-from pydantic import BaseModel
+from fastapi import Depends, FastAPI
+from pydantic import BaseModel, Field
 from typing import List, Optional
 from openai import OpenAI
+from .security import required_user_id
 from .prompts import (
     INTERVIEW_SYSTEM_PROMPT,
     INTERVIEW_QUESTION_PROMPT,
@@ -11,7 +12,8 @@ from .prompts import (
     HINT_PROMPT,
 )
 
-app = FastAPI()
+# Every endpoint costs OpenAI credit, so all of them require a signed-in user.
+app = FastAPI(dependencies=[Depends(required_user_id)])
 
 client = OpenAI(api_key=os.getenv("OPENAI_API_KEY", ""))
 MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
@@ -21,24 +23,24 @@ MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
 
 class AiMessage(BaseModel):
     role: str  # 'interviewer' | 'user'
-    content: str
+    content: str = Field(max_length=4_000)
 
 
 class InterviewQuestionRequest(BaseModel):
-    problemContext: str
-    conversationHistory: List[AiMessage] = []
+    problemContext: str = Field(max_length=10_000)
+    conversationHistory: List[AiMessage] = Field(default=[], max_length=50)
 
 
 class RespondToAnswerRequest(BaseModel):
-    userAnswer: str
-    problemContext: str
-    conversationHistory: List[AiMessage] = []
+    userAnswer: str = Field(max_length=4_000)
+    problemContext: str = Field(max_length=10_000)
+    conversationHistory: List[AiMessage] = Field(default=[], max_length=50)
 
 
 class HintRequest(BaseModel):
-    code: str
-    problemDescription: str
-    language: str
+    code: str = Field(max_length=50_000)
+    problemDescription: str = Field(max_length=10_000)
+    language: str = Field(max_length=20)
 
 
 # ─── Helper ───────────────────────────────────────────────────────────────────

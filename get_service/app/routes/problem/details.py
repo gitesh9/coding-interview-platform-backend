@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Header
+from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 from fastapi import Depends
 from sqlalchemy.orm import Session
@@ -10,27 +10,9 @@ from ...db.schemas.schemas import (
     ExampleSchema,
     TestCaseSchema,
 )
-from sqlalchemy.orm import Session
 from typing import Dict, List, Optional, cast
-from .similar_problems import vector_store
-import os
-import jwt
+from ...security import optional_user_id
 import json
-
-JWT_SECRET = os.getenv("JWT_SECRET_KEY", "super-secret-key-change-in-production")
-JWT_ALGORITHM = "HS256"
-
-
-def _get_user_id(authorization: str) -> Optional[int]:
-    if not authorization or not authorization.startswith("Bearer "):
-        return None
-    try:
-        payload = jwt.decode(authorization[7:], JWT_SECRET, algorithms=[JWT_ALGORITHM])
-        sub = payload.get("sub")
-        return int(sub) if sub is not None else None
-    except Exception:
-        return None
-
 
 def get_db():
     db = SessionLocal()
@@ -96,7 +78,7 @@ def _to_frontend_problem(problem: Problem, is_solved: Optional[bool] = None) -> 
 def get_problem_details(
     value: str,
     db: Session = Depends(get_db),
-    authorization: str = Header(default=""),
+    user_id: Optional[int] = Depends(optional_user_id),
 ):
     query = db.query(Problem)
     if value.isdigit():
@@ -111,7 +93,6 @@ def get_problem_details(
         )
 
     is_solved = None
-    user_id = _get_user_id(authorization)
     if user_id is not None:
         status_row = (
             db.query(UserProblemStatus)

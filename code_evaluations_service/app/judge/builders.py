@@ -254,9 +254,10 @@ function _runHarness() {
     if (rawInput) {
         try {
             const parsed = JSON.parse(rawInput);
+            const arity = s[methodName].length;
             if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
                 args = Object.values(parsed);
-            } else if (Array.isArray(parsed)) {
+            } else if (Array.isArray(parsed) && arity !== 1) {
                 args = parsed;
             } else {
                 args = [parsed];
@@ -264,7 +265,7 @@ function _runHarness() {
         } catch (e) {
             if (rawInput.includes('=')) {
                 try {
-                    const normalized = rawInput.replace(/,\s*(?=[a-zA-Z_]\w*\s*=)/g, '; ');
+                    const normalized = rawInput.replace(/,\\s*(?=[a-zA-Z_]\\w*\\s*=)/g, '; ');
                     const fn = new Function('let ' + normalized + '; return [' + normalized.split(';').map(s => s.split('=')[0].trim()).filter(Boolean).join(', ') + '];');
                     args = fn();
                 } catch (_) {}

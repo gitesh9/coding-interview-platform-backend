@@ -1,40 +1,31 @@
-from sqlalchemy import Column, Integer, String, Text, DateTime, Enum, func
-from .session import Base
 import enum
 
+from sqlalchemy import Column, DateTime, Enum, Integer, String, Text, func
 
-class SupportedLanguages(enum.Enum):
-    Python = "python"
-    Java = "java"
-    CPP = "cpp"
-    C = "c"
-    Rust = "rust"
-    Go = "go"
-    JavaScript = "javascript"
+from .session import Base
 
 
-class SubmissionStatus(enum.Enum):
-    Accepted = "Accepted"
-    WrongAnswer = "Wrong Answer"
-    RuntimeError = "Runtime Error"
-    TimeLimitExceeded = "Time Limit Exceeded"
-    CompilationError = "Compilation Error"
+class UserProblemStatusEnum(enum.Enum):
+    solved = "solved"
+    attempted = "attempted"
+    not_attempted = "not_attempted"
 
 
-class HiddenTestcases(Base):
-    __tablename__ = "testcases"
+class HiddenTestcase(Base):
+    __tablename__ = "hidden_testcases"
     id = Column(Integer, primary_key=True, autoincrement=True)
     problem_id = Column(Integer, nullable=False, index=True)
-    input_key = Column(Text)
-    output_key = Column(Text)
-    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    input_data = Column(Text, nullable=False)
+    expected_output = Column(Text, nullable=False)
 
 
 class Submission(Base):
+    """This service owns the submissions table; no other service defines it."""
+
     __tablename__ = "submissions"
     id = Column(Integer, primary_key=True, autoincrement=True)
     problem_id = Column(Integer, nullable=False, index=True)
-    user_id = Column(String, nullable=False, index=True)
+    user_id = Column(Integer, nullable=False, index=True)
     code = Column(Text, nullable=False)
     language = Column(String, nullable=False)
     status = Column(String, nullable=False)
@@ -42,3 +33,17 @@ class Submission(Base):
     test_cases_passed = Column(Integer, nullable=True)
     total_test_cases = Column(Integer, nullable=True)
     submitted_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class UserProblemStatus(Base):
+    """Owned by get_service (it creates the table); written here on submit."""
+
+    __tablename__ = "user_problem_status"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    problem_id = Column(Integer, index=True)
+    status = Column(Enum(UserProblemStatusEnum, name="problem_status"), nullable=False)
+    last_updated = Column(DateTime, server_default=func.now(), onupdate=func.now())
+
+
+OWNED_TABLES = [HiddenTestcase.__table__, Submission.__table__]

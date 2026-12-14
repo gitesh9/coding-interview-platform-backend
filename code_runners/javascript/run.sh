@@ -1,19 +1,23 @@
 #!/bin/bash
-set -e
-cd /sandboxes/$EXECUTION_ID || { echo "❌ No such directory"; exit 1; }
+cd "$WORKSPACE" || exit 1
+
+# Cap runaway output and, with a dedicated uid, fork bombs.
+ulimit -f 20480
+[ -n "$DEDICATED_UID" ] && ulimit -u 256
+
+echo runtime_error > status.txt
 
 START=$(date +%s%3N)
-
-# Run JS with timeout, redirect input/output/error
-timeout 2s node main.js < input.txt > output.txt 2> error.txt
-
+timeout -k 1s 2s node main.js < input.txt > output.txt 2> error.txt
 EXIT_CODE=$?
-
 END=$(date +%s%3N)
-DURATION=$((END - START))  # Duration in ms
-
-echo "$DURATION" > time.txt
+echo $((END - START)) > time.txt
 
 if [ $EXIT_CODE -eq 124 ]; then
-  echo "TIME_LIMIT_EXCEEDED" > error.txt
+    echo time_limit > status.txt
+    echo TIME_LIMIT_EXCEEDED > error.txt
+elif [ $EXIT_CODE -eq 0 ]; then
+    echo ok > status.txt
+elif [ ! -s error.txt ]; then
+    echo "Process exited with code $EXIT_CODE" > error.txt
 fi

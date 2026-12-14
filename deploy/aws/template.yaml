@@ -1,0 +1,519 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: Coding interview platform backend (see README.md in this folder)
+
+Parameters:
+  DatabaseUrl:
+    Type: String
+    NoEcho: true
+    Description: postgresql://user:password@host:5432/dbname (prefer your provider's pooled URL)
+  JwtSecret:
+    Type: String
+    NoEcho: true
+    MinLength: 32
+  OpenAiApiKey:
+    Type: String
+    NoEcho: true
+  OpenAiModel:
+    Type: String
+    Default: gpt-4o-mini
+  AllowedOrigin:
+    Type: String
+    Default: https://interviewpracticeplatform.netlify.app
+    Description: Site allowed to call the API (no trailing slash)
+
+  AlertEmail:
+    Type: String
+    Default: ""
+    Description: Email to warn when the account's monthly spend passes the limit (empty = no alert)
+  MonthlyBudgetUsd:
+    Type: Number
+    Default: 5
+
+Conditions:
+  HasAlertEmail: !Not [!Equals [!Ref AlertEmail, ""]]
+
+Resources:
+  SpendAlert:
+    Type: AWS::Budgets::Budget
+    Condition: HasAlertEmail
+    Properties:
+      Budget:
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit: {Amount: !Ref MonthlyBudgetUsd, Unit: USD}
+      NotificationsWithSubscribers:
+        - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 80}
+          Subscribers:
+            - {SubscriptionType: EMAIL, Address: !Ref AlertEmail}
+
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins: [!Ref AllowedOrigin]
+        AllowMethods: [GET, POST, PATCH, OPTIONS]
+        AllowHeaders: [authorization, content-type]
+      # Applies per route across all callers, not per IP address.
+      DefaultRouteSettings:
+        ThrottlingRateLimit: 5
+        ThrottlingBurstLimit: 20
+
+  AuthFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      DockerContext: ../..
+      Dockerfile: deploy/aws/Dockerfile.web
+      DockerTag: auth-service
+      DockerBuildArgs: {SERVICE: auth_service}
+    Properties:
+      PackageType: Image
+      Architectures: [x86_64]
+      MemorySize: 512
+      Timeout: 29
+      Environment:
+        Variables:
+          DATABASE_URL: !Ref DatabaseUrl
+          JWT_SECRET_KEY: !Ref JwtSecret
+          AWS_LWA_REMOVE_BASE_PATH: /auth
+      Events:
+        Route1:
+          Type: HttpApi
+          Properties: {ApiId: !Ref HttpApi, Method: POST, Path: "/auth/{proxy+}"}
+
+  GetFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      DockerContext: ../..
+      Dockerfile: deploy/aws/Dockerfile.web
+      DockerTag: get-service
+      DockerBuildArgs: {SERVICE: get_service}
+    Properties:
+      PackageType: Image
+      Architectures: [x86_64]
+      MemorySize: 512
+      Timeout: 29
+      Environment:
+        Variables:
+          GET_SERVICE_URL: !Ref DatabaseUrl
+          JWT_SECRET_KEY: !Ref JwtSecret
+          WEAVIATE_HOST: ""
+          GRPC_ENABLED: "false"
+          AWS_LWA_REMOVE_BASE_PATH: /get
+      Events:
+        Route1:
+          Type: HttpApi
+          Properties: {ApiId: !Ref HttpApi, Method: GET, Path: "/get/{proxy+}"}
+
+  InterviewFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      DockerContext: ../..
+      Dockerfile: deploy/aws/Dockerfile.web
+      DockerTag: interview-service
+      DockerBuildArgs: {SERVICE: interview_service}
+    Properties:
+      PackageType: Image
+      Architectures: [x86_64]
+      MemorySize: 512
+      Timeout: 29
+      Environment:
+        Variables:
+          DATABASE_URL: !Ref DatabaseUrl
+          JWT_SECRET_KEY: !Ref JwtSecret
+          AWS_LWA_REMOVE_BASE_PATH: /interviews
+      Events:
+        Route1:
+          Type: HttpApi
+          Properties: {ApiId: !Ref HttpApi, Method: GET, Path: "/interviews/{proxy+}"}
+        Route2:
+          Type: HttpApi
+          Properties: {ApiId: !Ref HttpApi, Method: POST, Path: "/interviews/{proxy+}"}
+        Route3:
+          Type: HttpApi
+          Properties: {ApiId: !Ref HttpApi, Method: PATCH, Path: "/interviews/{proxy+}"}
+
+  AiFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      DockerContext: ../..
+      Dockerfile: deploy/aws/Dockerfile.web
+      DockerTag: ai-results-service
+      DockerBuildArgs: {SERVICE: ai_results_service}
+    Properties:
+      PackageType: Image
+      Architectures: [x86_64]
+      MemorySize: 512
+      Timeout: 29
+      Environment:
+        Variables:
+          OPENAI_API_KEY: !Ref OpenAiApiKey
+          OPENAI_MODEL: !Ref OpenAiModel
+          JWT_SECRET_KEY: !Ref JwtSecret
+          AWS_LWA_REMOVE_BASE_PATH: /ai
+      Events:
+        Route1:
+          Type: HttpApi
+          Properties: {ApiId: !Ref HttpApi, Method: POST, Path: "/ai/{proxy+}"}
+
+  EvaluationFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      DockerContext: ../..
+      Dockerfile: deploy/aws/Dockerfile.web
+      DockerTag: code-evaluations-service
+      DockerBuildArgs: {SERVICE: code_evaluations_service}
+    Properties:
+      PackageType: Image
+      Architectures: [x86_64]
+      MemorySize: 1024
+      Timeout: 29
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: lambda:InvokeFunction
+              Resource:
+                - !GetAtt PythonRunner.Arn
+                - !GetAtt JavascriptRunner.Arn
+                - !GetAtt CRunner.Arn
+                - !GetAtt CppRunner.Arn
+                - !GetAtt JavaRunner.Arn
+                - !GetAtt GoRunner.Arn
+                - !GetAtt RustRunner.Arn
+      Environment:
+        Variables:
+          CODE_EVAL_SERVICE_URL: !Ref DatabaseUrl
+          JWT_SECRET_KEY: !Ref JwtSecret
+          RUNNER_MODE: lambda
+          GET_SERVICE_GRPC_HOST: ""
+      Events:
+        Route1:
+          Type: HttpApi
+          Properties: {ApiId: !Ref HttpApi, Method: POST, Path: "/problems/{proxy+}"}
+
+  # ---- Code runners: untrusted code, so no network and no permissions ----------
+  RunnerVpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.42.0.0/16
+      EnableDnsSupport: false
+  RunnerSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref RunnerVpc
+      CidrBlock: 10.42.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+  RunnerSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref RunnerVpc
+      CidrBlock: 10.42.2.0/24
+      AvailabilityZone: !Select [1, !GetAZs ""]
+  RunnerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: No inbound or outbound traffic for code runners
+      VpcId: !Ref RunnerVpc
+      # Without an explicit rule CloudFormation allows all outbound traffic.
+      SecurityGroupEgress:
+        - IpProtocol: "-1"
+          CidrIp: 127.0.0.1/32
+  RunnerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+      Policies:
+        # Lambda itself needs these to attach the VPC; the code inside must not.
+        - PolicyName: deny-network-changes-from-function-code
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Deny
+                Action:
+                  - ec2:CreateNetworkInterface
+                  - ec2:DeleteNetworkInterface
+                  - ec2:DescribeNetworkInterfaces
+                  - ec2:DescribeSubnets
+                  - ec2:DetachNetworkInterface
+                  - ec2:AssignPrivateIpAddresses
+                  - ec2:UnassignPrivateIpAddresses
+                Resource: "*"
+                Condition:
+                  ArnLike:
+                    lambda:SourceFunctionArn: !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:coding-*-runner
+
+  PythonRunner:
+    Type: AWS::Serverless::Function
+    Metadata:
+      DockerContext: ../../code_runners/python
+      Dockerfile: Dockerfile
+      DockerTag: runner-python
+    Properties:
+      FunctionName: coding-python-runner
+      PackageType: Image
+      Architectures: [x86_64]
+      ImageConfig:
+        EntryPoint: [python3, -m, awslambdaric]
+        Command: [server.lambda_handler]
+        WorkingDirectory: /app
+      MemorySize: 1024
+      Timeout: 25
+      Role: !GetAtt RunnerRole.Arn
+      VpcConfig:
+        SecurityGroupIds: [!Ref RunnerSecurityGroup]
+        SubnetIds: [!Ref RunnerSubnetA, !Ref RunnerSubnetB]
+      Environment:
+        Variables:
+          SANDBOX_ROOT: /tmp/sandboxes
+          EXEC_TIMEOUT: "20"
+
+  JavascriptRunner:
+    Type: AWS::Serverless::Function
+    Metadata:
+      DockerContext: ../../code_runners/javascript
+      Dockerfile: Dockerfile
+      DockerTag: runner-javascript
+    Properties:
+      FunctionName: coding-javascript-runner
+      PackageType: Image
+      Architectures: [x86_64]
+      ImageConfig:
+        EntryPoint: [python3, -m, awslambdaric]
+        Command: [server.lambda_handler]
+        WorkingDirectory: /app
+      MemorySize: 1024
+      Timeout: 25
+      Role: !GetAtt RunnerRole.Arn
+      VpcConfig:
+        SecurityGroupIds: [!Ref RunnerSecurityGroup]
+        SubnetIds: [!Ref RunnerSubnetA, !Ref RunnerSubnetB]
+      Environment:
+        Variables:
+          SANDBOX_ROOT: /tmp/sandboxes
+          EXEC_TIMEOUT: "20"
+
+  CRunner:
+    Type: AWS::Serverless::Function
+    Metadata:
+      DockerContext: ../../code_runners/C
+      Dockerfile: Dockerfile
+      DockerTag: runner-c
+    Properties:
+      FunctionName: coding-c-runner
+      PackageType: Image
+      Architectures: [x86_64]
+      ImageConfig:
+        EntryPoint: [python3, -m, awslambdaric]
+        Command: [server.lambda_handler]
+        WorkingDirectory: /app
+      MemorySize: 1024
+      Timeout: 25
+      Role: !GetAtt RunnerRole.Arn
+      VpcConfig:
+        SecurityGroupIds: [!Ref RunnerSecurityGroup]
+        SubnetIds: [!Ref RunnerSubnetA, !Ref RunnerSubnetB]
+      Environment:
+        Variables:
+          SANDBOX_ROOT: /tmp/sandboxes
+          EXEC_TIMEOUT: "20"
+
+  CppRunner:
+    Type: AWS::Serverless::Function
+    Metadata:
+      DockerContext: ../../code_runners/C++
+      Dockerfile: Dockerfile
+      DockerTag: runner-cpp
+    Properties:
+      FunctionName: coding-cpp-runner
+      PackageType: Image
+      Architectures: [x86_64]
+      ImageConfig:
+        EntryPoint: [python3, -m, awslambdaric]
+        Command: [server.lambda_handler]
+        WorkingDirectory: /app
+      MemorySize: 1536
+      Timeout: 25
+      Role: !GetAtt RunnerRole.Arn
+      VpcConfig:
+        SecurityGroupIds: [!Ref RunnerSecurityGroup]
+        SubnetIds: [!Ref RunnerSubnetA, !Ref RunnerSubnetB]
+      Environment:
+        Variables:
+          SANDBOX_ROOT: /tmp/sandboxes
+          EXEC_TIMEOUT: "20"
+
+  JavaRunner:
+    Type: AWS::Serverless::Function
+    Metadata:
+      DockerContext: ../../code_runners/Java
+      Dockerfile: Dockerfile
+      DockerTag: runner-java
+    Properties:
+      FunctionName: coding-java-runner
+      PackageType: Image
+      Architectures: [x86_64]
+      ImageConfig:
+        EntryPoint: [python3, -m, awslambdaric]
+        Command: [server.lambda_handler]
+        WorkingDirectory: /app
+      MemorySize: 1536
+      Timeout: 25
+      Role: !GetAtt RunnerRole.Arn
+      VpcConfig:
+        SecurityGroupIds: [!Ref RunnerSecurityGroup]
+        SubnetIds: [!Ref RunnerSubnetA, !Ref RunnerSubnetB]
+      Environment:
+        Variables:
+          SANDBOX_ROOT: /tmp/sandboxes
+          EXEC_TIMEOUT: "20"
+
+  GoRunner:
+    Type: AWS::Serverless::Function
+    Metadata:
+      DockerContext: ../../code_runners/Go
+      Dockerfile: Dockerfile
+      DockerTag: runner-go
+    Properties:
+      FunctionName: coding-go-runner
+      PackageType: Image
+      Architectures: [x86_64]
+      ImageConfig:
+        EntryPoint: [python3, -m, awslambdaric]
+        Command: [server.lambda_handler]
+        WorkingDirectory: /app
+      MemorySize: 2048
+      Timeout: 25
+      Role: !GetAtt RunnerRole.Arn
+      VpcConfig:
+        SecurityGroupIds: [!Ref RunnerSecurityGroup]
+        SubnetIds: [!Ref RunnerSubnetA, !Ref RunnerSubnetB]
+      Environment:
+        Variables:
+          SANDBOX_ROOT: /tmp/sandboxes
+          EXEC_TIMEOUT: "20"
+
+  RustRunner:
+    Type: AWS::Serverless::Function
+    Metadata:
+      DockerContext: ../../code_runners/Rust
+      Dockerfile: Dockerfile
+      DockerTag: runner-rust
+    Properties:
+      FunctionName: coding-rust-runner
+      PackageType: Image
+      Architectures: [x86_64]
+      ImageConfig:
+        EntryPoint: [python3, -m, awslambdaric]
+        Command: [server.lambda_handler]
+        WorkingDirectory: /app
+      MemorySize: 2048
+      Timeout: 25
+      Role: !GetAtt RunnerRole.Arn
+      VpcConfig:
+        SecurityGroupIds: [!Ref RunnerSecurityGroup]
+        SubnetIds: [!Ref RunnerSubnetA, !Ref RunnerSubnetB]
+      Environment:
+        Variables:
+          SANDBOX_ROOT: /tmp/sandboxes
+          EXEC_TIMEOUT: "20"
+
+  # ---- Live collaboration (WebSocket) ------------------------------------------
+  ConnectionsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: connectionId, AttributeType: S}
+        - {AttributeName: sessionId, AttributeType: S}
+      KeySchema:
+        - {AttributeName: connectionId, KeyType: HASH}
+      GlobalSecondaryIndexes:
+        - IndexName: bySession
+          KeySchema:
+            - {AttributeName: sessionId, KeyType: HASH}
+          Projection: {ProjectionType: KEYS_ONLY}
+      TimeToLiveSpecification: {AttributeName: expiresAt, Enabled: true}
+
+  CollabApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub ${AWS::StackName}-collab
+      ProtocolType: WEBSOCKET
+      RouteSelectionExpression: $request.body.type
+
+  CollabFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: collab_ws/
+      Handler: handler.lambda_handler
+      Runtime: python3.13
+      Timeout: 15
+      Environment:
+        Variables:
+          CONNECTIONS_TABLE: !Ref ConnectionsTable
+          INTERVIEW_URL: !Sub https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/interviews
+      Policies:
+        - DynamoDBCrudPolicy: {TableName: !Ref ConnectionsTable}
+        - Statement:
+            - Effect: Allow
+              Action: execute-api:ManageConnections
+              Resource: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${CollabApi}/*
+
+  CollabIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref CollabApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${CollabFunction.Arn}/invocations
+
+  CollabConnectRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref CollabApi
+      RouteKey: $connect
+      Target: !Sub integrations/${CollabIntegration}
+
+  CollabDisconnectRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref CollabApi
+      RouteKey: $disconnect
+      Target: !Sub integrations/${CollabIntegration}
+
+  CollabDefaultRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref CollabApi
+      RouteKey: $default
+      Target: !Sub integrations/${CollabIntegration}
+
+  CollabStage:
+    Type: AWS::ApiGatewayV2::Stage
+    DependsOn: [CollabConnectRoute, CollabDisconnectRoute, CollabDefaultRoute]
+    Properties:
+      ApiId: !Ref CollabApi
+      StageName: prod
+      AutoDeploy: true
+
+  CollabPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref CollabFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${CollabApi}/*
+
+Outputs:
+  ApiUrl:
+    Description: apiGatewayUrl for the frontend
+    Value: !Sub https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}
+  CollabUrl:
+    Description: collabUrl for the frontend
+    Value: !Sub wss://${CollabApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/prod

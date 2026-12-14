@@ -1,6 +1,13 @@
+import asyncio
+import os
+from urllib.parse import urlencode
+
+import httpx
+import websockets
 from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
-import os, httpx, websockets, asyncio
+
+from .rate_limit import limit
 
 AUTH_SERVICE = os.getenv("AUTH_SERVICE", "http://auth_service:8001")
 GET_SERVICE = os.getenv("GET_SERVICE", "http://get_service:8002")
@@ -9,307 +16,124 @@ COLLABORATION_SERVICE = os.getenv("COLLABORATION_SERVICE", "http://collaboration
 INTERVIEW_SERVICE = os.getenv("INTERVIEW_SERVICE", "http://interview_service:8005")
 AI_SERVICE = os.getenv("AI_SERVICE", "http://ai_results_service:8006")
 
+# Judging runs every test case in turn, so it gets longer than a plain request.
+EVALUATION_TIMEOUT = 120.0
+AI_TIMEOUT = 60.0
+
 router = APIRouter()
 
-# ─── Auth proxy ──────────────────────────────────────────────────────────────
 
-@router.api_route("/auth/{path:path}", methods=["GET", "POST"])
+async def _proxy(request: Request, url: str, timeout: float = 15.0) -> JSONResponse:
+    if request.url.query:
+        url += f"?{request.url.query}"
+    headers = {
+        name: value
+        for name, value in request.headers.items()
+        if name.lower() in ("authorization", "content-type", "accept")
+    }
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.request(
+                request.method, url, headers=headers, content=await request.body()
+            )
+    except httpx.RequestError as e:
+        print(f"Gateway request to {url} failed: {e}")
+        return JSONResponse(status_code=502, content={"detail": "Service unavailable"})
+
+    try:
+        content = response.json()
+    except ValueError:
+        content = {"detail": "Unexpected response from service"}
+    return JSONResponse(status_code=response.status_code, content=content)
+
+
+@router.post("/auth/{path:path}", dependencies=[limit("auth", 20)])
 async def proxy_auth(path: str, request: Request):
-    body = await request.body()
-    async with httpx.AsyncClient() as client:
-        try:
-            response = await client.request(
-                method=request.method,
-                url=f"{AUTH_SERVICE}/{path}",
-                headers={k: v for k, v in request.headers.items() if k.lower() != "host"},
-                content=body,
-            )
-        except httpx.RequestError as e:
-            return JSONResponse(status_code=502, content={"error": "Gateway request failed", "detail": str(e)})
+    return await _proxy(request, f"{AUTH_SERVICE}/{path}")
 
-    try:
-        content = response.json()
-    except Exception:
-        content = {"error": "Non-JSON response", "raw": response.text}
 
-    return JSONResponse(status_code=response.status_code, content=content)
+@router.get("/get/problems", dependencies=[limit("search", 30)])
+async def proxy_search(request: Request):
+    return await _proxy(request, f"{GET_SERVICE}/problems")
 
-# ─── Get service proxy ───────────────────────────────────────────────────────
 
-@router.api_route("/get/{path:path}", methods=["GET"])
+@router.get("/get/{path:path}")
 async def proxy_get(path: str, request: Request):
-    async with httpx.AsyncClient() as client:
-        try:
-            url = f"{GET_SERVICE}/{path}"
-            if request.query_params:
-                url += f"?{request.query_params}"
-            response = await client.request(
-                method=request.method,
-                url=url,
-                headers={k: v for k, v in request.headers.items() if k.lower() != "host"},
-            )
-        except httpx.RequestError as e:
-            return JSONResponse(status_code=502, content={"error": "Gateway request failed", "detail": str(e)})
-
-    try:
-        content = response.json()
-    except Exception:
-        content = {"error": "Non-JSON response", "raw": response.text}
-
-    return JSONResponse(status_code=response.status_code, content=content)
-
-# ─── Code execution proxy ────────────────────────────────────────────────────
-
-@router.api_route("/problems/{problemId}/run", methods=["POST"])
-@router.api_route("/problems/{problemId}/sample", methods=["POST"])
-@router.api_route("/code_eval/{problemId}/sample", methods=["POST"])
-@router.api_route("/code-eval/{problemId}/sample", methods=["POST"])
-async def proxy_run(problemId: str, request: Request):
-    body = await request.body()
-    async with httpx.AsyncClient() as client:
-        try:
-            response = await client.request(
-                method=request.method,
-                url=f"{CODE_EVALUATION_SERVICE}/{problemId}/sample",
-                headers={k: v for k, v in request.headers.items() if k.lower() != "host"},
-                content=body,
-                timeout=30.0,
-            )
-        except httpx.RequestError as e:
-            return JSONResponse(status_code=502, content={"status": "Runtime Error", "error": f"Gateway request failed: {e}", "testCasesPassed": 0, "totalTestCases": 0, "testCaseResults": []})
-
-    try:
-        content = response.json()
-    except Exception:
-        content = {"status": "Runtime Error", "error": response.text or "Non-JSON response from code evaluation service", "testCasesPassed": 0, "totalTestCases": 0, "testCaseResults": []}
-
-    return JSONResponse(status_code=response.status_code if response.status_code < 500 else 200, content=content)
+    return await _proxy(request, f"{GET_SERVICE}/{path}")
 
 
-@router.api_route("/problems/{problemId}/submit", methods=["POST"])
-@router.api_route("/problems/{problemId}/evaluate", methods=["POST"])
-@router.api_route("/code_eval/{problemId}/evaluate", methods=["POST"])
-@router.api_route("/code-eval/{problemId}/evaluate", methods=["POST"])
-async def proxy_submit(problemId: str, request: Request):
-    body = await request.body()
-    async with httpx.AsyncClient() as client:
-        try:
-            response = await client.request(
-                method=request.method,
-                url=f"{CODE_EVALUATION_SERVICE}/{problemId}/evaluate",
-                headers={k: v for k, v in request.headers.items() if k.lower() != "host"},
-                content=body,
-                timeout=30.0,
-            )
-        except httpx.RequestError as e:
-            return JSONResponse(status_code=502, content={"error": "Gateway request failed", "detail": str(e)})
+@router.post("/problems/{problem_id}/run", dependencies=[limit("execute", 20)])
+@router.post("/problems/{problem_id}/sample", dependencies=[limit("execute", 20)])
+async def proxy_run(problem_id: str, request: Request):
+    return await _proxy(request, f"{CODE_EVALUATION_SERVICE}/{problem_id}/sample", EVALUATION_TIMEOUT)
 
-    try:
-        content = response.json()
-    except Exception:
-        content = {"error": "Non-JSON response", "raw": response.text}
 
-    return JSONResponse(status_code=response.status_code, content=content)
+@router.post("/problems/{problem_id}/submit", dependencies=[limit("execute", 20)])
+@router.post("/problems/{problem_id}/evaluate", dependencies=[limit("execute", 20)])
+async def proxy_submit(problem_id: str, request: Request):
+    return await _proxy(request, f"{CODE_EVALUATION_SERVICE}/{problem_id}/evaluate", EVALUATION_TIMEOUT)
 
-# ─── Interview sessions proxy ────────────────────────────────────────────────
 
-@router.api_route("/interviews/sessions", methods=["GET", "POST"])
+@router.get("/interviews/sessions")
+@router.post("/interviews/sessions")
 async def proxy_sessions(request: Request):
-    body = await request.body()
-    async with httpx.AsyncClient() as client:
-        try:
-            url = f"{INTERVIEW_SERVICE}/sessions"
-            if request.query_params:
-                url += f"?{request.query_params}"
-            response = await client.request(
-                method=request.method,
-                url=url,
-                headers={k: v for k, v in request.headers.items() if k.lower() != "host"},
-                content=body,
-            )
-        except httpx.RequestError as e:
-            return JSONResponse(status_code=502, content={"error": "Gateway request failed", "detail": str(e)})
-
-    try:
-        content = response.json()
-    except Exception:
-        content = {"error": "Non-JSON response", "raw": response.text}
-
-    return JSONResponse(status_code=response.status_code, content=content)
+    return await _proxy(request, f"{INTERVIEW_SERVICE}/sessions")
 
 
-@router.api_route("/interviews/sessions/join", methods=["POST"])
+@router.post("/interviews/sessions/join", dependencies=[limit("join", 10)])
 async def proxy_session_join(request: Request):
-    body = await request.body()
-    async with httpx.AsyncClient() as client:
-        try:
-            response = await client.request(
-                method="POST",
-                url=f"{INTERVIEW_SERVICE}/sessions/join",
-                headers={k: v for k, v in request.headers.items() if k.lower() != "host"},
-                content=body,
-            )
-        except httpx.RequestError as e:
-            return JSONResponse(status_code=502, content={"error": "Gateway request failed", "detail": str(e)})
+    return await _proxy(request, f"{INTERVIEW_SERVICE}/sessions/join")
 
+
+@router.patch("/interviews/sessions/{session_id}/end")
+async def proxy_session_end(session_id: str, request: Request):
+    return await _proxy(request, f"{INTERVIEW_SERVICE}/sessions/{session_id}/end")
+
+
+@router.get("/interviews/sessions/{session_id}")
+async def proxy_session_detail(session_id: str, request: Request):
+    return await _proxy(request, f"{INTERVIEW_SERVICE}/sessions/{session_id}")
+
+
+@router.post("/ai/{path:path}", dependencies=[limit("ai", 15)])
+async def proxy_ai(path: str, request: Request):
+    return await _proxy(request, f"{AI_SERVICE}/{path}", AI_TIMEOUT)
+
+
+@router.websocket("/collab/{session_id}")
+async def proxy_collab_ws(websocket: WebSocket, session_id: str):
+    token = websocket.query_params.get("token", "")
+    ws_url = COLLABORATION_SERVICE.replace("http", "ws", 1)
     try:
-        content = response.json()
+        # Connect upstream first so a rejected token rejects the client handshake.
+        backend = await websockets.connect(f"{ws_url}/ws/{session_id}?{urlencode({'token': token})}")
     except Exception:
-        content = {"error": "Non-JSON response", "raw": response.text}
+        await websocket.close(code=1008)
+        return
 
-    return JSONResponse(status_code=response.status_code, content=content)
-
-
-@router.api_route("/interviews/sessions/{sessionId}/end", methods=["PATCH"])
-async def proxy_session_end(sessionId: str, request: Request):
-    body = await request.body()
-    async with httpx.AsyncClient() as client:
-        try:
-            response = await client.request(
-                method="PATCH",
-                url=f"{INTERVIEW_SERVICE}/sessions/{sessionId}/end",
-                headers={k: v for k, v in request.headers.items() if k.lower() != "host"},
-                content=body,
-            )
-        except httpx.RequestError as e:
-            return JSONResponse(status_code=502, content={"error": "Gateway request failed", "detail": str(e)})
-
-    try:
-        content = response.json()
-    except Exception:
-        content = {"error": "Non-JSON response", "raw": response.text}
-
-    return JSONResponse(status_code=response.status_code, content=content)
-
-
-@router.api_route("/interviews/sessions/{sessionId}", methods=["GET"])
-async def proxy_session_detail(sessionId: str, request: Request):
-    async with httpx.AsyncClient() as client:
-        try:
-            response = await client.request(
-                method="GET",
-                url=f"{INTERVIEW_SERVICE}/sessions/{sessionId}",
-                headers={k: v for k, v in request.headers.items() if k.lower() != "host"},
-            )
-        except httpx.RequestError as e:
-            return JSONResponse(status_code=502, content={"error": "Gateway request failed", "detail": str(e)})
-
-    try:
-        content = response.json()
-    except Exception:
-        content = {"error": "Non-JSON response", "raw": response.text}
-
-    return JSONResponse(status_code=response.status_code, content=content)
-
-# ─── Collaboration proxy ─────────────────────────────────────────────────────
-
-@router.api_route("/collab/", methods=["POST"])
-async def proxy_collab(request: Request):
-    async with httpx.AsyncClient() as client:
-        try:
-            response = await client.request(
-                method=request.method,
-                url=f"{COLLABORATION_SERVICE}/create_session",
-                headers={k: v for k, v in request.headers.items() if k.lower() != "host"},
-            )
-        except httpx.RequestError as e:
-            return JSONResponse(status_code=502, content={"error": "Gateway request failed", "detail": str(e)})
-
-    try:
-        content = response.json()
-    except Exception:
-        content = {"error": "Non-JSON response", "raw": response.text}
-
-    return JSONResponse(status_code=response.status_code, content=content)
-
-
-@router.websocket("/collab/{sessionId}")
-async def proxy_collab_ws(websocket: WebSocket, sessionId: str):
     await websocket.accept()
-    userId = websocket.query_params.get("userId", "")
-    ws_url = COLLABORATION_SERVICE.replace("http", "ws")
-    try:
-        async with websockets.connect(f"{ws_url}/ws/{sessionId}?userId={userId}") as backend_ws:
-            async def forward_to_backend():
-                try:
-                    while True:
-                        data = await websocket.receive_text()
-                        await backend_ws.send(data)
-                except WebSocketDisconnect:
-                    pass
 
-            async def forward_to_client():
-                try:
-                    async for message in backend_ws:
-                        await websocket.send_text(message)
-                except Exception:
-                    pass
-
-            await asyncio.gather(forward_to_backend(), forward_to_client())
-    except Exception:
-        await websocket.close()
-
-
-# ─── AI service proxy ────────────────────────────────────────────────────────
-
-@router.post("/ai/interview/question")
-async def proxy_ai_interview_question(request: Request):
-    body = await request.body()
-    async with httpx.AsyncClient(timeout=60.0) as client:
+    async def to_backend():
         try:
-            response = await client.post(
-                f"{AI_SERVICE}/interview/question",
-                content=body,
-                headers={"content-type": "application/json"},
-            )
-        except httpx.RequestError as e:
-            return JSONResponse(status_code=502, content={"error": "AI service unavailable", "detail": str(e)})
+            while True:
+                await backend.send(await websocket.receive_text())
+        except WebSocketDisconnect:
+            pass
+
+    async def to_client():
+        async for message in backend:
+            await websocket.send_text(message)
+
+    # Whichever side closes first ends both directions.
+    tasks = [asyncio.create_task(to_backend()), asyncio.create_task(to_client())]
     try:
-        content = response.json()
-    except Exception:
-        content = {"error": "Non-JSON response", "raw": response.text}
-    return JSONResponse(status_code=response.status_code, content=content)
-
-
-@router.post("/ai/interview/respond")
-async def proxy_ai_interview_respond(request: Request):
-    body = await request.body()
-    async with httpx.AsyncClient(timeout=60.0) as client:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await backend.close()
         try:
-            response = await client.post(
-                f"{AI_SERVICE}/interview/respond",
-                content=body,
-                headers={"content-type": "application/json"},
-            )
-        except httpx.RequestError as e:
-            return JSONResponse(status_code=502, content={"error": "AI service unavailable", "detail": str(e)})
-    try:
-        content = response.json()
-    except Exception:
-        content = {"error": "Non-JSON response", "raw": response.text}
-    return JSONResponse(status_code=response.status_code, content=content)
-
-
-@router.post("/ai/hint")
-async def proxy_ai_hint(request: Request):
-    body = await request.body()
-    async with httpx.AsyncClient(timeout=60.0) as client:
-        try:
-            response = await client.post(
-                f"{AI_SERVICE}/hint",
-                content=body,
-                headers={"content-type": "application/json"},
-            )
-        except httpx.RequestError as e:
-            return JSONResponse(status_code=502, content={"error": "AI service unavailable", "detail": str(e)})
-    try:
-        content = response.json()
-    except Exception:
-        content = {"error": "Non-JSON response", "raw": response.text}
-    return JSONResponse(status_code=response.status_code, content=content)
-
-
-
-
-
-
+            await websocket.close()
+        except (RuntimeError, WebSocketDisconnect):
+            pass  # the client already closed

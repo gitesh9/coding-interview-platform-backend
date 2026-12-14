@@ -1,78 +1,9 @@
-from datetime import datetime
 from typing import Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict
 
-from ..enums import DifficultyEnum, SubmissionState, UserProblemStatusEnum
-
 # The API capitalises difficulty; the DB enum stores it lowercase.
 ApiDifficulty = Literal["Easy", "Medium", "Hard"]
-
-
-class HintSchema(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    text: str
-
-
-class SampleTestcasesSchema(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    input_data: str
-    expected_output: str
-    explanation: Optional[str] = None
-
-
-class DiscussionSchema(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    user_id: int
-    comment: str
-    created_at: datetime
-
-
-class UserProblemStatusSchema(BaseModel):
-    model_config = ConfigDict(from_attributes=True, use_enum_values=True)
-
-    problem_id: int
-    status: UserProblemStatusEnum
-    last_updated: datetime
-
-
-class SubmissionSchema(BaseModel):
-    model_config = ConfigDict(from_attributes=True, use_enum_values=True)
-
-    user_id: int
-    code: str
-    language: str
-    status: SubmissionState
-    submitted_at: datetime
-
-
-class ProblemResponseSchema(BaseModel):
-    model_config = ConfigDict(from_attributes=True, use_enum_values=True)
-
-    id: int
-    slug: str
-    title: str
-    description: str
-    difficulty: DifficultyEnum
-    tags: Optional[str] = None
-    constraints: Optional[str] = None
-    hints: List[HintSchema] = []
-    sample_testcases: List[SampleTestcasesSchema] = []
-    discussions: List[DiscussionSchema] = []
-    submissions: List[SubmissionSchema] = []
-    user_statuses: List[UserProblemStatusSchema] = []
-
-
-class SimilarProblemResponseSchema(BaseModel):
-    model_config = ConfigDict(from_attributes=True, use_enum_values=True)
-
-    id: int
-    slug: str
-    title: str
-    difficulty: DifficultyEnum
 
 
 # ─── Frontend-compatible schemas ─────────────────────────────────────────────

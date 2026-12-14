@@ -2,7 +2,7 @@ from sqlalchemy import Column, Integer, String, Text, Enum, ForeignKey, DateTime
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
 from ...db.session import Base
-from ..enums import DifficultyEnum, SubmissionState, UserProblemStatusEnum
+from ..enums import DifficultyEnum, UserProblemStatusEnum
 from datetime import datetime
 
 class SampleTestcases(Base):
@@ -45,18 +45,6 @@ class UserProblemStatus(Base):
     last_updated = Column(DateTime, default=datetime.now, onupdate=datetime.now)
     problem = relationship("Problem", back_populates="user_statuses")
 
-class Submission(Base):
-    __tablename__ = "submissions"
-    id = Column(Integer, primary_key=True)
-    problem_id = Column(Integer, ForeignKey("problems.id"),index=True)
-    user_id = Column(Integer, nullable=False, index=True)
-    code = Column(Text)
-    language = Column(String)
-    status = Column(Enum(SubmissionState),nullable=False)
-    submitted_at = Column(DateTime, default=datetime.now)
-
-    problem = relationship("Problem", back_populates="submissions")
-
 class Problem(Base):
     __tablename__ = "problems"
     id = Column(Integer, primary_key=True, index=True)
@@ -82,6 +70,5 @@ class Problem(Base):
     hints = relationship("Hint", back_populates="problem", cascade="all, delete-orphan")
     sample_testcases = relationship("SampleTestcases", back_populates="problem", cascade="all, delete-orphan")
     discussions = relationship("Discussion", back_populates="problem", cascade="all, delete-orphan")
-    submissions = relationship("Submission", back_populates="problem", cascade="all, delete-orphan")
     user_statuses = relationship("UserProblemStatus", back_populates="problem", cascade="all, delete-orphan")
     

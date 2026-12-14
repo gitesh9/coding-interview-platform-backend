@@ -1,29 +1,11 @@
-from fastapi import APIRouter, Query, Header
-from fastapi import Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 from ...db.session import SessionLocal
 from ...db.models.models import Problem, UserProblemStatus, UserProblemStatusEnum
 from ...db.schemas.schemas import ProblemListItemSchema
+from ...search import WEAVIATE_HOST, keyword_search, semantic_search
+from ...security import optional_user_id
 from typing import List, Optional, Set
-import os
-import jwt
-import weaviate
-from weaviate.classes.query import MetadataQuery
-from weaviate.classes.config import Property, Configure, DataType, Integrations
-
-JWT_SECRET = os.getenv("JWT_SECRET_KEY", "super-secret-key-change-in-production")
-JWT_ALGORITHM = "HS256"
-
-
-def _get_user_id(authorization: str) -> Optional[int]:
-    if not authorization or not authorization.startswith("Bearer "):
-        return None
-    try:
-        payload = jwt.decode(authorization[7:], JWT_SECRET, algorithms=[JWT_ALGORITHM])
-        sub = payload.get("sub")
-        return int(sub) if sub is not None else None
-    except Exception:
-        return None
 
 
 def _get_solved_problem_ids(db: Session, user_id: int) -> Set[int]:
@@ -63,72 +45,26 @@ def _to_list_item(p: Problem, solved_ids: Set[int]) -> ProblemListItemSchema:
 @router.get('/problems-set/', response_model=List[ProblemListItemSchema])
 def get_all_problems(
     db: Session = Depends(get_db),
-    authorization: str = Header(default=""),
+    user_id: Optional[int] = Depends(optional_user_id),
 ) -> List[ProblemListItemSchema]:
-    user_id = _get_user_id(authorization)
     solved_ids = _get_solved_problem_ids(db, user_id) if user_id else set()
-    problems = db.query(Problem).all()
+    problems = db.query(Problem).order_by(Problem.id).all()
     return [_to_list_item(p, solved_ids) for p in problems]
 
 
 @router.get('/problems', response_model=List[ProblemListItemSchema])
 def get_search_query(
-    value: str = Query(..., description="Search query string"),
+    value: str = Query(..., min_length=1, max_length=200, description="Search query string"),
     db: Session = Depends(get_db),
+    user_id: Optional[int] = Depends(optional_user_id),
 ) -> List[ProblemListItemSchema]:
-
-    # ✅ Initialize Weaviate v4 client
-    client = weaviate.connect_to_local(
-            host="weaviate",
-            port=8080,
-    )
-    client.integrations.configure([
-        Integrations.openai(api_key=os.getenv("OPENAI_API_KEY", ""))
-    ])
-
-    # ✅ Ensure collection exists
-    if not client.collections.exists("Problem"):
-        client.collections.create(
-            name="Problem",
-            description="Problem-related data",
-            vectorizer_config=[Configure.NamedVectors.text2vec_openai(name="openaiFirst")],
-            properties=[
-                Property(name="title", data_type=DataType.TEXT),
-                Property(name="description", data_type=DataType.TEXT),
-                Property(name="difficulty", data_type=DataType.TEXT),
-                Property(name="tags", data_type=DataType.TEXT),
-                Property(name="constraints", data_type=DataType.TEXT),
-                Property(name="hints", data_type=DataType.TEXT),
-                Property(name="sample_testcases", data_type=DataType.TEXT),
-                Property(name="discussions", data_type=DataType.TEXT),
-                Property(name="submissions", data_type=DataType.TEXT),
-                Property(name="user_statuses", data_type=DataType.TEXT)
-            ]
-        )
-
-    # ✅ Perform semantic search using `near_text`
-    results = client.collections.get("Problem").query.near_text(
-        query=value,
-        limit=5,
-        return_metadata=MetadataQuery(distance=True),
-        return_properties=[
-            "title", "description", "difficulty", "tags", "constraints"
-        ]
-    )
-
-    # ✅ Convert Weaviate results to ProblemListItem format
-    problems: List[ProblemListItemSchema] = []
-    for obj in results.objects:
-        props = obj.properties
-        problems.append(ProblemListItemSchema(
-            id=0,
-            slug="",
-            title=str(props.get("title", "")),
-            difficulty=str(props.get("difficulty", "")).capitalize(),
-            tags=str(props.get("tags", "")),
-            constraints=str(props.get("constraints", "")),
-            description=str(props.get("description", "")),
-            isSolved=None,
-        ))
-
-    return problems
+    problems = []
+    # Semantic search costs OpenAI credit, so anonymous visitors get keyword search.
+    if user_id and WEAVIATE_HOST:
+        try:
+            problems = semantic_search(db, value)
+        except Exception as e:
+            print(f"Semantic search unavailable, using keyword search: {e}")
+    problems = problems or keyword_search(db, value)
+    solved_ids = _get_solved_problem_ids(db, user_id) if user_id else set()
+    return [_to_list_item(p, solved_ids) for p in problems]
