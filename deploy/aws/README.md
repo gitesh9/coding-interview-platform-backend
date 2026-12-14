@@ -82,6 +82,10 @@ Keep your existing PostgreSQL if Lambda can reach it over the internet. Use its
 **pooled** connection string if the provider offers one, since every Lambda
 instance opens its own connections.
 
+**Neon** works as it is: use the pooled string (its host contains `-pooler`) with
+`sslmode=require`, and deploy in the AWS region closest to your Neon project.
+After Neon has been idle and suspended, the first request is a little slower.
+
 Back it up, then apply the schema. It is safe to run again, and it converts an
 older `submissions` table.
 
