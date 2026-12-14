@@ -21,6 +21,8 @@ Parameters:
     Type: String
     Default: https://interviewpracticeplatform.netlify.app
     Description: Site allowed to call the API (no trailing slash)
+    AllowedPattern: "https?://[^/]+"
+    ConstraintDescription: must be like https://example.com with no trailing slash or path
 
   AlertEmail:
     Type: String

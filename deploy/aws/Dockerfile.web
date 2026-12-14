@@ -7,7 +7,7 @@ COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:1.0.0 /lambda-adapter /opt
 ARG SERVICE
 WORKDIR /app
 COPY ${SERVICE}/requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --timeout 120 --retries 10 -r requirements.txt
 COPY ${SERVICE}/app ./app
 
 ENV PYTHONPATH=/app PYTHONUNBUFFERED=1 AWS_LWA_PORT=8080 AWS_LWA_READINESS_CHECK_PATH=/openapi.json

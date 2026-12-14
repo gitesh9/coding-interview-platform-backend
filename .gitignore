@@ -23,3 +23,5 @@ Thumbs.db
 
 # Logs
 *.log
+.aws-sam/
+samconfig.toml
